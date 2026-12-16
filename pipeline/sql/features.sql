@@ -39,6 +39,20 @@ rolling AS (
         last_day AS (ORDER BY ts ROWS BETWEEN 23 PRECEDING AND CURRENT ROW),
         last_week AS (ORDER BY ts ROWS BETWEEN 167 PRECEDING AND CURRENT ROW)
 ),
+corrected AS (
+    -- The forecast runs warm or cool for weeks at a time. Take off its own average miss at this
+    -- hour over the 30 days ending on D-2, all of which are complete at 10:00 on D-1.
+    SELECT
+        ts, temp, humidity,
+        temp_forecast - COALESCE(
+            CASE WHEN COUNT(temp_forecast - temp) OVER recent >= 14
+                 THEN AVG(temp_forecast - temp) OVER recent END, 0) AS temp_forecast,
+        humidity_forecast - COALESCE(
+            CASE WHEN COUNT(humidity_forecast - humidity) OVER recent >= 14
+                 THEN AVG(humidity_forecast - humidity) OVER recent END, 0) AS humidity_forecast
+    FROM weather
+    WINDOW recent AS (PARTITION BY substr(ts, 12) ORDER BY ts ROWS BETWEEN 31 PRECEDING AND 2 PRECEDING)
+),
 at_issue AS (
     -- The row for hour 09 (09:00-09:59) is the last one complete at 10:00.
     SELECT DATE(day, '+1 day') AS target_day, day_avg, week_avg
@@ -59,6 +73,6 @@ FROM lagged AS l
 JOIN same_hour AS s ON s.ts = l.ts
 LEFT JOIN at_issue AS i ON i.target_day = l.day
 LEFT JOIN holiday AS h ON h.day = l.day
-LEFT JOIN weather AS w ON w.ts = l.ts;
+LEFT JOIN corrected AS w ON w.ts = l.ts;
 
 CREATE UNIQUE INDEX features_ts ON features (ts);

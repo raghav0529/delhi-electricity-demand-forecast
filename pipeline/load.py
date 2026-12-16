@@ -22,6 +22,8 @@ SLOT = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 # Delhi has never been outside this range; anything else is a meter or page fault.
 MIN_MW, MAX_MW = 500.0, 12000.0
+# Real demand never repeats to 0.01 MW for half an hour: a run this long is a stuck meter.
+STUCK_READINGS = 6
 # An hour needs this many of its 12 readings, otherwise it stays missing.
 MIN_READINGS = 8
 
@@ -67,6 +69,23 @@ def clean_day(day: date, readings, counts: dict) -> list[tuple[str, float]]:
         seen.add(stamp)
         rows.append((stamp, mw))
     return rows
+
+
+def drop_stuck(db: sqlite3.Connection) -> int:
+    """Delete runs of identical consecutive readings, across midnight too. Returns how many."""
+    before = db.total_changes
+    db.execute(
+        """
+        WITH marked AS (
+            SELECT ts, mw IS NOT LAG(mw) OVER (ORDER BY ts) AS starts_run FROM five_minute
+        ),
+        runs AS (SELECT ts, SUM(starts_run) OVER (ORDER BY ts) AS run FROM marked),
+        stuck AS (SELECT run FROM runs GROUP BY run HAVING COUNT(*) >= ?)
+        DELETE FROM five_minute WHERE ts IN (SELECT ts FROM runs WHERE run IN stuck)
+        """,
+        (STUCK_READINGS,),
+    )
+    return db.total_changes - before
 
 
 def build_hourly(db: sqlite3.Connection, start: date, end: date) -> None:
@@ -116,6 +135,7 @@ def main() -> None:
             counts["days"] += 1
             counts["empty_days"] += not rows
             db.executemany("INSERT INTO five_minute VALUES (?, ?)", rows)
+        counts["stuck_readings"] = drop_stuck(db)
         build_hourly(db, date.fromisoformat(files[0].name[:10]), date.fromisoformat(files[-1].name[:10]))
     total, missing = db.execute("SELECT COUNT(*), SUM(mw IS NULL) FROM hourly").fetchone()
     print(counts)

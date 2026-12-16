@@ -46,14 +46,13 @@ SETTINGS = {
     ],
 }
 TARGETS = ["level", "change"]
-# Weather the model learns from. Archived forecasts only start in 2021, so they mean fewer years.
-TRAIN_WEATHER = ["actual", "forecast"]
 
 
 def load_rows(db: sqlite3.Connection) -> pd.DataFrame:
-    """Hours that have a true value and every demand input, so all models score the same hours."""
+    """Hours with a true value, the simple rule and the recent average, so all models score the same hours.
+    Other gaps in the inputs stay empty: the trees handle them and linear regression fills the mean."""
     rows = pd.read_sql("SELECT * FROM features ORDER BY ts", db)
-    return rows.dropna(subset=["mw", *LAGS]).reset_index(drop=True)
+    return rows.dropna(subset=["mw", BASELINE, "same_hour_avg"]).reset_index(drop=True)
 
 
 def between(rows: pd.DataFrame, part: tuple[str, str]) -> pd.DataFrame:
@@ -98,8 +97,6 @@ class Model:
         return add_squares(frame) if self.name == "linear" else frame
 
     def fit(self, rows: pd.DataFrame) -> "Model":
-        if self.weather == "forecast":
-            rows = rows.dropna(subset=["temp_forecast"])
         x = self._frame(rows, self.weather)
         y = rows.mw - rows.same_hour_avg if self.target == "change" else rows.mw
         if self.name == "linear":
@@ -152,13 +149,18 @@ def choose(rows: pd.DataFrame) -> dict:
     for name, options in SETTINGS.items():
         for settings in options:
             for target in TARGETS:
-                for weather in TRAIN_WEATHER:
-                    model = Model(name, settings, target, weather).fit(train)
-                    mae = score(validation, model.predict(validation, "forecast"))["mae_mw"]
-                    print(f"{name:14} {target:6} {weather:8} {settings} validation MAE {mae:.1f}", flush=True)
-                    if name not in best or mae < best[name]["mae"]:
-                        best[name] = {"settings": settings, "target": target, "weather": weather, "mae": mae}
+                model = Model(name, settings, target).fit(train)
+                mae = score(validation, model.predict(validation, "forecast"))["mae_mw"]
+                print(f"{name:14} {target:6} {settings} validation MAE {mae:.1f}", flush=True)
+                if name not in best or mae < best[name]["mae"]:
+                    best[name] = {"settings": settings, "target": target, "mae": mae}
     return best
+
+
+def stamp(rows: pd.DataFrame) -> dict:
+    """What the settings were chosen on, so the test run can refuse changed data."""
+    used = rows[rows.day <= VALIDATION[1]]
+    return {"first_day": used.day.min(), "rows": len(used), "total_mw": round(float(used.mw.sum()))}
 
 
 def evaluate(rows: pd.DataFrame, best: dict, fit_part, score_part):
@@ -169,7 +171,7 @@ def evaluate(rows: pd.DataFrame, best: dict, fit_part, score_part):
     scores = [{"model": "simple", "weather": "none", **score(score_rows, predictions.simple.to_numpy())}]
     models = {}
     for name, choice in best.items():
-        model = Model(name, choice["settings"], choice["target"], choice["weather"]).fit(fit_rows)
+        model = Model(name, choice["settings"], choice["target"]).fit(fit_rows)
         models[name] = model
         predictions[name] = model.predict(score_rows, "forecast")
         scores.append({"model": name, "weather": "forecast", **score(score_rows, predictions[name].to_numpy())})
@@ -179,10 +181,42 @@ def evaluate(rows: pd.DataFrame, best: dict, fit_part, score_part):
     return pd.DataFrame(scores), predictions, models
 
 
+def forest_contributions(forest: RandomForestRegressor, x: pd.DataFrame) -> np.ndarray:
+    """Follow each row down every tree and credit each change in value to the input split on.
+
+    Returns one column per input and a last one for the starting value; a row sums to the prediction.
+    """
+    total = np.zeros((len(x), x.shape[1] + 1))
+    for estimator in forest.estimators_:
+        tree = estimator.tree_
+        value = tree.value[:, 0, 0]
+        change = np.zeros((tree.node_count, x.shape[1] + 1))
+        for children in (tree.children_left, tree.children_right):
+            parents = np.flatnonzero(children >= 0)
+            change[children[parents], tree.feature[parents]] = value[children[parents]] - value[parents]
+        change[0, -1] = value[0]
+        total += estimator.decision_path(x.to_numpy(dtype=np.float32)) @ change
+    return total / len(forest.estimators_)
+
+
 def contributions(model: Model, rows: pd.DataFrame) -> pd.DataFrame:
-    """How many MW each input added to or took from each XGBoost prediction."""
-    x = inputs(rows, "forecast")
-    values = model.model.get_booster().predict(xgb.DMatrix(x), pred_contribs=True)
+    """How many MW each input added to or took from each prediction of the chosen model."""
+    x = model._frame(rows, "forecast")
+    if model.name == "xgboost":
+        values = model.model.get_booster().predict(xgb.DMatrix(x), pred_contribs=True)
+    elif model.name == "random_forest":
+        values = forest_contributions(model.model, x)
+    else:
+        x_ready = model.model[0].transform(x)
+        x_ready = x_ready.toarray() if hasattr(x_ready, "toarray") else x_ready
+        names = model.model[0].get_feature_names_out()
+        parts = pd.DataFrame(x_ready * model.model[1].coef_, columns=names)
+        # Sum the one-hot and squared columns back into the input they came from.
+        source = [n.split("__")[1].removesuffix("_squared") for n in names]
+        source = [s.rsplit("_", 1)[0] if s.rsplit("_", 1)[0] in ("hour", "weekday", "month") else s for s in source]
+        grouped = parts.T.groupby(source).sum().T
+        grouped["base"] = model.model[1].intercept_
+        x, values = grouped.drop(columns="base"), grouped.to_numpy()
     frame = pd.DataFrame(values, columns=[*x.columns, "base"])
     if model.target == "change":
         frame["base"] += rows.same_hour_avg.to_numpy()
@@ -200,17 +234,25 @@ def main() -> None:
     if args.test:
         if not chosen_path.exists():
             raise SystemExit("Run without --test first to choose the settings.")
-        best = json.loads(chosen_path.read_text())
+        saved = json.loads(chosen_path.read_text())
+        if saved["data"] != stamp(rows):
+            raise SystemExit("The data changed since the settings were chosen. Run without --test again.")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'score_test'").fetchone():
+            raise SystemExit("The test year has already been scored.")
+        best = saved["models"]
         part, fit_part, score_part = "test", (TRAIN[0], VALIDATION[1]), TEST
     else:
         best = choose(rows)
-        chosen_path.write_text(json.dumps(best, indent=2))
+        chosen_path.write_text(json.dumps({"data": stamp(rows), "models": best}, indent=2))
         part, fit_part, score_part = "validation", TRAIN, VALIDATION
     scores, predictions, models = evaluate(rows, best, fit_part, score_part)
     with db:
         scores.to_sql(f"score_{part}", db, index=False, if_exists="replace")
         predictions.to_sql(f"prediction_{part}", db, index=False, if_exists="replace")
-        explain = contributions(models["xgboost"], between(rows, score_part))
+        # The model shown is the one with the lowest validation error, never picked on the test year.
+        winner = min(best, key=lambda name: best[name]["mae"])
+        pd.DataFrame({"model": [winner]}).to_sql("chosen_model", db, index=False, if_exists="replace")
+        explain = contributions(models[winner], between(rows, score_part))
         explain.to_sql(f"contribution_{part}", db, index=False, if_exists="replace")
     print(f"\n{part}: {score_part[0]} to {score_part[1]}")
     print(scores.round(2).to_string(index=False))

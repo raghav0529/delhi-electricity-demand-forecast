@@ -1,12 +1,24 @@
+import json
 import sqlite3
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from pipeline.features import build_features
-from pipeline.load import build_hourly, clean_day, parse_page
-from pipeline.train import TEST, TRAIN, VALIDATION, score
+from pipeline.features import build_features, load_weather
+from pipeline.load import build_hourly, clean_day, drop_stuck, parse_page
+from pipeline.train import (
+    BASELINE,
+    FEATURES,
+    TEST,
+    TRAIN,
+    VALIDATION,
+    Model,
+    contributions,
+    inputs,
+    score,
+)
 
 START, END = date(2025, 1, 1), date(2025, 1, 31)
 TARGET = "2025-01-20"
@@ -21,7 +33,7 @@ def page(rows: str) -> str:
     )
 
 
-def database(change=lambda ts, mw: mw, skip=()) -> pd.DataFrame:
+def database(change=lambda ts, mw: mw, skip=(), weather=None) -> pd.DataFrame:
     """Features built from synthetic demand where each hour's value is unique."""
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE five_minute (ts TEXT PRIMARY KEY, mw REAL)")
@@ -35,6 +47,9 @@ def database(change=lambda ts, mw: mw, skip=()) -> pd.DataFrame:
         "CREATE TABLE weather (ts TEXT PRIMARY KEY, temp REAL, humidity REAL,"
         " temp_forecast REAL, humidity_forecast REAL)"
     )
+    if weather:
+        stamps = pd.date_range(START, "2025-01-31 23:00", freq="h").strftime("%Y-%m-%d %H:%M")
+        db.executemany("INSERT INTO weather VALUES (?, ?, 50, ?, 50)", [(t, *weather(t)) for t in stamps])
     build_features(db)
     return pd.read_sql("SELECT * FROM features ORDER BY ts", db).set_index("ts")
 
@@ -114,3 +129,69 @@ def test_scores_on_a_known_case():
     assert result["mae_mw"] == pytest.approx(20 / 24)
     assert result["mape_pct"] == pytest.approx(10 / 24)
     assert result["peak_mae_mw"] == 20 and result["peak_hour_mae"] == 0
+
+
+def test_stuck_meter_runs_are_dropped_even_across_midnight():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE five_minute (ts TEXT PRIMARY KEY, mw REAL)")
+    stuck = ["2025-01-01 23:45", "2025-01-01 23:50", "2025-01-01 23:55"]
+    stuck += ["2025-01-02 00:00", "2025-01-02 00:05", "2025-01-02 00:10"]
+    db.executemany("INSERT INTO five_minute VALUES (?, 4000)", [(t,) for t in stuck])
+    short = [(f"2025-01-02 01:{m:02d}", 3000) for m in (0, 5, 10, 15, 20)]
+    db.executemany("INSERT INTO five_minute VALUES (?, ?)", short)
+    assert drop_stuck(db) == 6
+    assert db.execute("SELECT COUNT(*) FROM five_minute").fetchone()[0] == 5
+
+
+def test_scoring_uses_the_two_day_forecast_and_drops_the_faulty_years(tmp_path):
+    times = ["2023-06-01T12:00", "2025-06-01T12:00"]
+    for series, suffix, value in (("actual", "", 30), ("forecast", "_previous_day2", 40)):
+        data = {"time": times, "temperature_2m" + suffix: [value] * 2, "relative_humidity_2m" + suffix: [50] * 2}
+        data["temperature_2m_previous_day1"] = [99, 99]
+        (tmp_path / f"{series}-x.json").write_text(json.dumps(data))
+    db = sqlite3.connect(":memory:")
+    load_weather(db, tmp_path)
+    rows = db.execute("SELECT temp, temp_forecast FROM weather ORDER BY ts").fetchall()
+    assert rows == [(30, None), (30, 40)]
+
+
+def test_model_inputs_hold_no_answer_and_take_the_asked_weather():
+    rows = pd.DataFrame({name: [1.0] for name in [*FEATURES, "mw"]})
+    rows["temp_forecast"], rows["humidity_forecast"], rows["temp_max_forecast"] = 7.0, 8.0, 9.0
+    assert "mw" not in FEATURES and BASELINE == "lag_week"
+    assert list(inputs(rows, "forecast")[["temp", "humidity", "temp_max"]].iloc[0]) == [7.0, 8.0, 9.0]
+    assert inputs(rows, "actual").temp.iloc[0] == 1.0
+    assert not {"temp", "humidity", "temp_max", "mw"} & set(inputs(rows, "none").columns)
+
+
+def test_peak_hour_error_counts_hours():
+    rows = pd.DataFrame({"day": ["d"] * 24, "hour": range(24), "mw": [100.0] * 20 + [200.0] + [100.0] * 3})
+    predicted = [100.0] * 17 + [200.0] + [100.0] * 6
+    result = score(rows, pd.Series(predicted).to_numpy())
+    assert result["peak_hour_mae"] == 3 and result["peak_hour_within_1_pct"] == 0
+
+
+def test_forecast_bias_is_removed_using_only_days_complete_at_issue():
+    def warm(ts):
+        return 20.0, 23.0
+
+    f = database(weather=warm)
+    assert f.loc[f"{TARGET} 12:00", "temp_forecast"] == pytest.approx(20.0)
+    # Rewriting what the weather turned out to be from D-1 on must not change day D's inputs.
+    changed = database(weather=lambda t: (35.0, 23.0) if t >= "2025-01-19" else warm(t))
+    assert changed.loc[f"{TARGET} 12:00", "temp_forecast"] == pytest.approx(20.0)
+    nudged = database(weather=lambda t: (35.0, 23.0) if t.startswith("2025-01-18") else warm(t))
+    assert nudged.loc[f"{TARGET} 12:00", "temp_forecast"] > 20.0
+
+
+@pytest.mark.parametrize("name", ["linear", "random_forest", "xgboost"])
+def test_contributions_add_up_to_the_prediction(name):
+    rng = np.random.default_rng(0)
+    rows = pd.DataFrame({c: rng.uniform(1, 10, 300).round() for c in [*FEATURES, "mw"]})
+    rows["temp_forecast"], rows["humidity_forecast"], rows["temp_max_forecast"] = rows.temp, 50.0, rows.temp_max
+    rows["mw"] = 1000 + 10 * rows.lag_week + rows.hour
+    rows["ts"] = [str(i) for i in range(len(rows))]
+    settings = {} if name == "linear" else {"n_estimators": 5} if name == "xgboost" else {"min_samples_leaf": 5}
+    model = Model(name, settings, "level").fit(rows)
+    parts = contributions(model, rows).drop(columns="ts")
+    assert parts.sum(axis=1).to_numpy() == pytest.approx(model.predict(rows, "forecast"), rel=1e-3)

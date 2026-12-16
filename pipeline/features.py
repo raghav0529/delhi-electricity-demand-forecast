@@ -16,6 +16,11 @@ WEATHER_DIR = ROOT / "data" / "raw" / "weather"
 SQL_PATH = Path(__file__).resolve().parent / "sql" / "features.sql"
 
 
+# Before this, the archived forecasts run several degrees hotter than the actual series every month
+# and carry no humidity, so they are not used.
+FORECAST_FROM = "2024-01-21"
+
+
 def load_weather(db: sqlite3.Connection, folder: Path = WEATHER_DIR) -> None:
     db.execute("DROP TABLE IF EXISTS weather")
     db.execute(
@@ -39,6 +44,9 @@ def load_weather(db: sqlite3.Connection, folder: Path = WEATHER_DIR) -> None:
                 f" {columns[1]} = excluded.{columns[1]}",
                 rows,
             )
+    db.execute(
+        "UPDATE weather SET temp_forecast = NULL, humidity_forecast = NULL WHERE ts < ?", (FORECAST_FROM,)
+    )
 
 
 def load_holidays(db: sqlite3.Connection, years: range) -> None:
