@@ -3,7 +3,8 @@ export type Score = {
   peak_mae_mw: number; peak_hour_mae: number; full_days: number; hours: number;
 };
 export type Period = { part: "test" | "validation"; first: string; last: string; scores: Score[] };
-export type Summary = { model: string; periods: Period[] };
+export type Summary = { model: string; periods: Period[]; forecast: { first: string; last: string; updated: string } | null };
+export type Refresh = { state: "idle" | "running" | "done" | "failed"; wait: number };
 export type Day = {
   day: string; part: string; scored_hours: number; complete: boolean; holiday: string | null;
   hours: { hour: number; actual: number | null; predicted: number | null; simple: number | null }[];
@@ -24,8 +25,8 @@ export type Analysis = {
   lockdown: { year: string; month: string; mw: number }[];
 };
 
-export async function get<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+export async function get<T>(path: string, method = "GET"): Promise<T> {
+  const response = await fetch(path, { method });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.detail ?? `Request failed (${response.status})`);

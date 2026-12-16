@@ -1,13 +1,16 @@
 import json
+import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from pipeline.download_demand import IST, saved_too_early
 from pipeline.features import build_features, load_weather
 from pipeline.load import build_hourly, clean_day, drop_stuck, parse_page
+from pipeline.refresh import forecast_rows, last_target, saved_trees
 from pipeline.train import (
     BASELINE,
     FEATURES,
@@ -16,8 +19,10 @@ from pipeline.train import (
     VALIDATION,
     Model,
     contributions,
+    forest_contributions,
     inputs,
     score,
+    tree_arrays,
 )
 
 START, END = date(2025, 1, 1), date(2025, 1, 31)
@@ -199,3 +204,35 @@ def test_contributions_add_up_to_the_prediction(name):
     model = Model(name, settings, "level").fit(rows)
     parts = contributions(model, rows).drop(columns="ts")
     assert parts.sum(axis=1).to_numpy() == pytest.approx(model.predict(rows, "forecast"), rel=1e-3)
+
+
+def test_a_page_saved_before_its_day_ended_is_fetched_again(tmp_path):
+    page = tmp_path / "2025-01-01.html.gz"
+    page.touch()
+    for saved, early in ((datetime(2025, 1, 1, 20, tzinfo=IST), True), (datetime(2025, 1, 2, 0, 5, tzinfo=IST), False)):
+        os.utime(page, (saved.timestamp(), saved.timestamp()))
+        assert saved_too_early(page, date(2025, 1, 1)) is early
+
+
+def test_tomorrow_is_forecast_only_from_ten_in_india():
+    assert last_target(datetime(2026, 12, 19, 9, 59, tzinfo=IST)) == date(2026, 12, 19)
+    assert last_target(datetime(2026, 12, 19, 10, 0, tzinfo=IST)) == date(2026, 12, 20)
+
+
+def test_forecast_rows_start_after_the_test_year_and_need_their_inputs():
+    days = [TEST[1], "2026-12-01", "2026-12-02", "2026-12-03"]
+    f = pd.DataFrame({"day": days, "lag_week": [1.0, 1, None, 1], "same_hour_avg": 1.0, "temp_forecast": 1.0})
+    assert list(forecast_rows(f, date(2026, 12, 2)).day) == ["2026-12-01"]
+    assert list(forecast_rows(f, date(2026, 12, 3)).day) == ["2026-12-01", "2026-12-03"]
+
+
+def test_the_saved_forest_predicts_the_same(tmp_path):
+    rng = np.random.default_rng(0)
+    rows = pd.DataFrame({c: rng.uniform(1, 10, 200).round() for c in [*FEATURES, "mw"]})
+    rows["temp_forecast"], rows["humidity_forecast"], rows["temp_max_forecast"] = rows.temp, 50.0, rows.temp_max
+    rows.loc[::5, "lag_recent"] = np.nan
+    model = Model("random_forest", {"min_samples_leaf": 5}, "level").fit(rows)
+    arrays = {f"{i}_{j}": a for i, tree in enumerate(tree_arrays(model.model)) for j, a in enumerate(tree)}
+    np.savez_compressed(tmp_path / "forest.npz", **arrays)
+    parts = forest_contributions(saved_trees(tmp_path / "forest.npz"), inputs(rows, "forecast"))
+    assert parts.sum(axis=1) == pytest.approx(model.predict(rows, "forecast"))

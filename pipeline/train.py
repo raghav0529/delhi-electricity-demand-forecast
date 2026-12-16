@@ -182,30 +182,37 @@ def evaluate(rows: pd.DataFrame, best: dict, fit_part, score_part):
     return pd.DataFrame(scores), predictions, models
 
 
-def forest_contributions(forest: RandomForestRegressor, x: pd.DataFrame) -> np.ndarray:
+def tree_arrays(forest: RandomForestRegressor):
+    """Each tree as plain arrays: left, right, feature, threshold, value, missing_left."""
+    for estimator in forest.estimators_:
+        t = estimator.tree_
+        yield t.children_left, t.children_right, t.feature, t.threshold, t.value[:, 0, 0], t.missing_go_to_left
+
+
+def forest_contributions(trees, x: pd.DataFrame) -> np.ndarray:
     """Follow each row down every tree and credit each change in value to the input split on.
 
     Returns one column per input and a last one for the starting value; a row sums to the prediction.
     """
     values = x.to_numpy(dtype=np.float32)
     total = np.zeros((len(x), x.shape[1] + 1))
-    for estimator in forest.estimators_:
-        tree = estimator.tree_
-        value = tree.value[:, 0, 0]
+    count = 0
+    for left, right, feature, threshold, value, missing_left in trees:
+        count += 1
         total[:, -1] += value[0]
         node = np.zeros(len(x), dtype=int)
         moving = np.arange(len(x))
         while moving.size:
             parent = node[moving]
-            split = tree.children_left[parent] >= 0
+            split = left[parent] >= 0
             moving, parent = moving[split], parent[split]
-            seen = values[moving, tree.feature[parent]]
+            seen = values[moving, feature[parent]]
             # A missing input goes the way the tree learned in training, not by the threshold.
-            left = np.where(np.isnan(seen), tree.missing_go_to_left[parent], seen <= tree.threshold[parent])
-            child = np.where(left, tree.children_left[parent], tree.children_right[parent])
-            np.add.at(total, (moving, tree.feature[parent]), value[child] - value[parent])
+            goes_left = np.where(np.isnan(seen), missing_left[parent], seen <= threshold[parent])
+            child = np.where(goes_left, left[parent], right[parent])
+            np.add.at(total, (moving, feature[parent]), value[child] - value[parent])
             node[moving] = child
-    return total / len(forest.estimators_)
+    return total / count
 
 
 def contributions(model: Model, rows: pd.DataFrame) -> pd.DataFrame:
@@ -214,7 +221,7 @@ def contributions(model: Model, rows: pd.DataFrame) -> pd.DataFrame:
     if model.name == "xgboost":
         values = model.model.get_booster().predict(xgb.DMatrix(x), pred_contribs=True)
     elif model.name == "random_forest":
-        values = forest_contributions(model.model, x)
+        values = forest_contributions(tree_arrays(model.model), x)
     else:
         x_ready = model.model[0].transform(x)
         x_ready = x_ready.toarray() if hasattr(x_ready, "toarray") else x_ready

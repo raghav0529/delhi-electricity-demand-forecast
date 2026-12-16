@@ -46,27 +46,32 @@ def fetch(url: str, attempts: int = 4) -> dict:
     raise AssertionError("unreachable")
 
 
+def fetch_series(name: str, first: date, last: date) -> dict:
+    base, suffix, _ = SERIES[name]
+    query = urllib.parse.urlencode(
+        {
+            "latitude": LATITUDE,
+            "longitude": LONGITUDE,
+            "hourly": ",".join(v + suffix for v in VARIABLES),
+            "timezone": "Asia/Kolkata",
+            "start_date": first,
+            "end_date": last,
+        }
+    )
+    return fetch(f"{base}?{query}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end", type=date.fromisoformat, required=True)
     args = parser.parse_args()
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    for name, (base, suffix, start) in SERIES.items():
+    for name, (_, _, start) in SERIES.items():
         for first, last in month_ranges(start, args.end):
             target = RAW_DIR / f"{name}-{first:%Y-%m}.json"
             if target.exists():
                 continue
-            query = urllib.parse.urlencode(
-                {
-                    "latitude": LATITUDE,
-                    "longitude": LONGITUDE,
-                    "hourly": ",".join(v + suffix for v in VARIABLES),
-                    "timezone": "Asia/Kolkata",
-                    "start_date": first,
-                    "end_date": last,
-                }
-            )
-            hourly = fetch(f"{base}?{query}")
+            hourly = fetch_series(name, first, last)
             target.write_text(json.dumps(hourly))
             print(name, f"{first:%Y-%m}", flush=True)
             time.sleep(0.5)

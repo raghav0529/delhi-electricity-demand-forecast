@@ -13,9 +13,11 @@ import re
 import time
 import urllib.error
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+# India has no daylight saving, so a fixed offset is exact wherever this runs.
+IST = timezone(timedelta(hours=5, minutes=30))
 URL = "https://www.delhisldc.org/Loaddata.aspx?mode={:%d/%m/%Y}"
 RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw" / "sldc"
 USER_AGENT = "Mozilla/5.0 (student research project)"
@@ -40,8 +42,23 @@ def fetch(day: date, attempts: int = 4) -> bytes:
     raise AssertionError("unreachable")
 
 
+def saved_too_early(target: Path, day: date) -> bool:
+    """True if the page was saved before its day was over, so later readings are missing from it."""
+    return datetime.fromtimestamp(target.stat().st_mtime, IST).date() <= day
+
+
 def count_slots(page: bytes) -> int:
     return len(SLOT_CELL.findall(page.decode("utf-8", errors="replace")))
+
+
+def save_page(day: date) -> bytes:
+    page = fetch(day)
+    target = RAW_DIR / f"{day.isoformat()}.html.gz"
+    # Write to a temporary name first, so a stop mid-write leaves no broken file.
+    partial = target.with_suffix(".part")
+    partial.write_bytes(gzip.compress(page))
+    partial.replace(target)
+    return page
 
 
 def main() -> None:
@@ -57,12 +74,12 @@ def main() -> None:
     day = args.end
     while day >= args.start:
         target = RAW_DIR / f"{day.isoformat()}.html.gz"
-        wanted = not target.exists()
+        wanted = not target.exists() or saved_too_early(target, day)
         if not wanted and args.retry_empty:
             wanted = count_slots(gzip.decompress(target.read_bytes())) == 0
         if wanted:
             try:
-                page = fetch(day)
+                page = save_page(day)
             except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
                 failed += 1
                 in_a_row += 1
@@ -71,10 +88,6 @@ def main() -> None:
                     raise SystemExit("10 failures in a row: stopping so we do not hammer the site.")
             else:
                 in_a_row = 0
-                # Write to a temporary name first, so a stop mid-write leaves no broken file.
-                partial = target.with_suffix(".part")
-                partial.write_bytes(gzip.compress(page))
-                partial.replace(target)
                 saved += 1
                 if count_slots(page) == 0:
                     empty += 1

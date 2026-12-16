@@ -52,6 +52,11 @@ forecast or the simple rule needs. Peak errors use the 282 days with all 24 hour
 5. `api/` (FastAPI) serves predictions, scores and the SQL analysis in `pipeline/sql/analysis/`; `web/`
    (React) shows them, including how much each group of inputs moved the peak-hour forecast.
 
+The "Update forecasts" button on the dashboard runs `pipeline/refresh.py`: it fetches the newest demand and
+weather and forecasts every day from 1 December 2026 up to tomorrow (up to today before 10:00 IST, when
+tomorrow's inputs are not complete). It uses the model that was scored on the test year, without retraining.
+These days are forecasts only and are not part of the scores above.
+
 The weather forecast used is the one made 48 hours before each hour (Open-Meteo `previous_day2`). It drifts warm or cool for weeks,
 so its own average miss over the 30 days ending on D-2 is subtracted first. This step was chosen on the
 validation year.
@@ -64,7 +69,8 @@ validation year.
 - Models train on "actual" weather from Open-Meteo's short-lead archive, which is model output, not station readings.
 - Archived forecasts before 21 January 2024 run several degrees hot and are not used. Open-Meteo archived most
   weather models only from January 2024; before that the temperature comes from GFS alone.
-- It scores past days. It does not run live.
+- It looks one day ahead, not further: the inputs need demand up to 10:00 the day before.
+- It updates when the button is pressed, not by itself, and the model is not retrained as new data arrives.
 
 ## Data
 
@@ -85,6 +91,7 @@ python -m venv .venv
 .venv\Scripts\python pipeline/features.py
 .venv\Scripts\python pipeline/train.py
 .venv\Scripts\python pipeline/train.py --test
+.venv\Scripts\python -m pipeline.refresh
 .venv\Scripts\python -m pytest
 .venv\Scripts\python -m ruff check .
 cd web

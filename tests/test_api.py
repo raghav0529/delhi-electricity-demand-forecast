@@ -1,8 +1,11 @@
 import sqlite3
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from api import refresh
 from api.main import app
 
 
@@ -59,6 +62,30 @@ def test_a_part_day_keeps_its_gaps_and_gives_no_peak(client):
     assert body["predicted_peak"] is None and body["drivers"] is None
 
 
+def test_days_after_the_test_year_show_a_forecast_without_actuals(client, tmp_path):
+    assert client.get("/api/summary").json()["forecast"] is None
+    with sqlite3.connect(tmp_path / "demand.db") as db:
+        db.execute("CREATE TABLE prediction_forecast (ts TEXT, day TEXT, hour INT, simple REAL, random_forest REAL)")
+        db.execute("CREATE TABLE contribution_forecast (ts TEXT, hour REAL, base REAL)")
+        db.execute("CREATE TABLE forecast_run (updated TEXT)")
+        db.execute("INSERT INTO forecast_run VALUES ('2025-01-02 11:00')")
+        for hour in range(24):
+            ts = f"2025-01-03 {hour:02d}:00"
+            db.execute("INSERT INTO hourly VALUES (?, '2025-01-03', ?, 500)", (ts, hour))
+            db.execute("INSERT INTO prediction_forecast VALUES (?, '2025-01-03', ?, 90, ?)", (ts, hour, 100 + hour))
+            db.execute("INSERT INTO contribution_forecast VALUES (?, 0, ?)", (ts, 100 + hour))
+    assert client.get("/api/summary").json()["forecast"] == {
+        "first": "2025-01-03",
+        "last": "2025-01-03",
+        "updated": "2025-01-02 11:00",
+    }
+    body = client.get("/api/day/2025-01-03").json()
+    assert body["part"] == "forecast" and body["predicted_peak"] == {"hour": 23, "mw": 123}
+    assert body["actual_peak"] is None and all(h["actual"] is None for h in body["hours"])
+    # Unscored days must never reach the error charts.
+    assert client.get("/api/errors").json()["part"] == "validation"
+
+
 def test_errors_compare_model_and_simple_rule(client):
     body = client.get("/api/errors").json()
     assert body["by_hour"][0] == {"hour": 0, "model": 10.0, "simple": 20.0}
@@ -85,3 +112,40 @@ def test_pages_carry_security_headers(client):
     headers = client.get("/api/errors").headers
     assert headers["x-content-type-options"] == "nosniff"
     assert "default-src 'self'" in headers["content-security-policy"]
+
+
+@pytest.fixture
+def fresh_refresh(monkeypatch):
+    monkeypatch.setattr(refresh, "_state", {"state": "idle", "finished": None})
+
+
+def wait_until_finished(client):
+    for _ in range(100):
+        now = client.get("/api/refresh").json()
+        if now["state"] != "running":
+            return now
+        time.sleep(0.02)
+    raise AssertionError("still running")
+
+
+def test_only_one_update_at_a_time_and_then_a_wait(client, monkeypatch, fresh_refresh):
+    release, runs = threading.Event(), []
+    monkeypatch.setattr(refresh, "run_pipeline", lambda: (runs.append(1), release.wait(5)))
+    assert client.post("/api/refresh").status_code == 202
+    assert client.post("/api/refresh").status_code == 429
+    release.set()
+    assert wait_until_finished(client)["state"] == "done"
+    blocked = client.post("/api/refresh")
+    assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 500
+    assert len(runs) == 1
+
+
+def test_a_failed_update_is_reported_without_details(client, monkeypatch, fresh_refresh):
+    def fail():
+        raise RuntimeError("secret path C:/somewhere")
+
+    monkeypatch.setattr(refresh, "run_pipeline", fail)
+    client.post("/api/refresh")
+    now = wait_until_finished(client)
+    assert now["state"] == "failed" and 0 < now["wait"] <= 60
+    assert "secret" not in str(now)

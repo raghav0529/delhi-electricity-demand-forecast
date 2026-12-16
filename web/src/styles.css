@@ -1,11 +1,11 @@
 :root {
   --page: #f2f4f7; --card: #ffffff; --ink: #14161a; --muted: #5b616b; --line: #e3e6ea;
-  --predicted: #2a78d6; --actual: #eb6834; --third: #1baf7a; --fourth: #eda100; --rule: #9aa0a9;
+  --predicted: #2a78d6; --actual: #eb6834; --third: #1baf7a; --fourth: #eda100; --rule: #9aa0a9; --button: #1f66bb;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --page: #0d0f12; --card: #1a1a19; --ink: #f4f5f6; --muted: #a2a8b1; --line: #30333a;
-    --predicted: #3987e5; --actual: #d95926; --third: #199e70; --fourth: #c98500; --rule: #7d838c;
+    --predicted: #3987e5; --actual: #d95926; --third: #199e70; --fourth: #c98500; --rule: #7d838c; --button: #1f66bb;
   }
 }
 * { box-sizing: border-box; }
@@ -39,6 +39,14 @@ p { margin: 0; }
   min-height: 44px; border: 1px solid var(--line); border-radius: 12px;
   background: var(--card); color: var(--ink); font: inherit; font-size: 16px;
 }
+.update { margin: 10px 0 4px; }
+.update button {
+  min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; cursor: pointer;
+  background: var(--button); color: #fff; font: inherit; font-weight: 600; transition: transform 120ms ease-out;
+}
+.update button:active { transform: scale(0.96); }
+.update button:disabled { opacity: 0.6; cursor: default; }
+.update .note { margin-top: 6px; }
 .picker button { min-width: 44px; cursor: pointer; transition: transform 120ms ease-out; }
 .picker button:active { transform: scale(0.95); }
 .picker button:disabled { opacity: 0.35; cursor: default; }

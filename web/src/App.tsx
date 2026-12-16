@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type Analysis, type Day, type Errors, get, type Summary } from "./api";
+import { type Analysis, type Day, type Errors, get, type Refresh, type Summary } from "./api";
 import { Chart, clock, mw, type Series } from "./charts";
 
 const NAMES: Record<string, string> = {
@@ -10,12 +10,19 @@ const WEATHER: Record<string, string> = { forecast: "Forecast weather", actual: 
 const MONTHS: Record<string, string> = { "03": "March", "04": "April", "05": "May", "06": "June" };
 const COLORS = ["var(--predicted)", "var(--actual)", "var(--third)", "var(--fourth)"];
 
+const PART_NOTE: Record<string, string> = {
+  validation: "Validation year, used to choose the model",
+  test: "Test year",
+  forecast: "Forecast only, not yet checked against actual demand",
+};
+
 const MODEL_AND_SIMPLE: Series[] = [
   { key: "model", name: "Model", color: "var(--predicted)" },
   { key: "simple", name: "Same hour last week", color: "var(--rule)" },
 ];
 
-function useData<T>(path: string | null) {
+/** Loads a path, and loads it again whenever version changes. */
+function useData<T>(path: string | null, version = 0) {
   const [state, setState] = useState<{ data?: T; error?: string }>({});
   useEffect(() => {
     if (!path) return;
@@ -28,7 +35,7 @@ function useData<T>(path: string | null) {
     return () => {
       current = false;
     };
-  }, [path]);
+  }, [path, version]);
   return state;
 }
 
@@ -59,11 +66,12 @@ const longDate = (day: string) =>
 
 function DayView({ day }: { day: Day }) {
   const { predicted_peak: predicted, actual_peak: actual, drivers } = day;
+  const ahead = day.part === "forecast";
   const miss = predicted && actual ? predicted.mw - actual.mw : 0;
   return (
     <>
       <section className="hero wide">
-        {predicted && actual ? (
+        {predicted ? (
           <>
             <p className="note">Forecast peak</p>
             <p className="peak">
@@ -71,15 +79,17 @@ function DayView({ day }: { day: Day }) {
               <small>MW</small>
             </p>
             <p>at {clock(predicted.hour)}</p>
-            <p className="note">
-              Actual peak {mw(actual.mw)} at {clock(actual.hour)}, {mw(Math.abs(miss))} {miss < 0 ? "under" : "over"}
-            </p>
+            {actual && (
+              <p className="note">
+                Actual peak {mw(actual.mw)} at {clock(actual.hour)}, {mw(Math.abs(miss))} {miss < 0 ? "under" : "over"}
+              </p>
+            )}
           </>
         ) : (
-          <p>Only {day.scored_hours} of 24 hours could be forecast and checked, so no peak is shown.</p>
+          <p>Only {day.scored_hours} of 24 hours could be forecast{ahead ? "" : " and checked"}, so no peak is shown.</p>
         )}
         <p className="note">
-          {day.part === "validation" ? "Validation year, used to choose the model" : "Test year"}
+          {PART_NOTE[day.part]}
           {day.holiday ? ` · ${day.holiday}` : ""}
         </p>
       </section>
@@ -88,14 +98,14 @@ function DayView({ day }: { day: Day }) {
         <h2>Hour by hour</h2>
         <p className="note">Forecast made at 10:00 the day before. Touch or hover the chart to read a value.</p>
         <Chart
-          label="Predicted and actual demand for each hour"
+          label={ahead ? "Predicted demand for each hour" : "Predicted and actual demand for each hour"}
           data={day.hours}
           x="hour" xName="Hour"
           format={(h) => clock(Number(h))}
           height={260}
           series={[
             { key: "predicted", name: "Predicted", color: "var(--predicted)" },
-            { key: "actual", name: "Actual", color: "var(--actual)" },
+            ...(ahead ? [] : [{ key: "actual", name: "Actual", color: "var(--actual)" }]),
             { key: "simple", name: "Same hour last week", color: "var(--rule)", dashed: true },
           ]}
         />
@@ -118,17 +128,62 @@ function DayView({ day }: { day: Day }) {
   );
 }
 
+const POLL_MS = 3000;
+
+/** Starts an update on the server and waits for it. onDone runs once the new forecasts are in place. */
+function UpdateButton({ updated, onDone }: { updated?: string; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const run = async () => {
+    setBusy(true);
+    setMessage("Fetching the latest demand and weather. This takes about a minute.");
+    try {
+      const before = await get<Refresh>("/api/refresh");
+      if (before.state !== "running") {
+        if (before.wait > 0) {
+          // Someone may have updated while this page was open, so show what is there now.
+          onDone();
+          setMessage(`Updated a moment ago. You can update again in ${Math.ceil(before.wait / 60)} min.`);
+          return;
+        }
+        await get<Refresh>("/api/refresh", "POST");
+      }
+      let now: Refresh;
+      do {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        now = await get<Refresh>("/api/refresh");
+      } while (now.state === "running");
+      if (now.state !== "done") throw new Error();
+      onDone();
+      setMessage("Up to date.");
+    } catch {
+      setMessage("The update did not work, so the earlier forecasts are still shown. Try again in a minute.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="update">
+      <button onClick={run} disabled={busy}>{busy ? "Updating…" : "Update forecasts"}</button>
+      <p className="note" role="status">{message || (updated ? `Last updated ${updated} IST` : "")}</p>
+    </div>
+  );
+}
+
 export function App() {
-  const summary = useData<Summary>("/api/summary");
-  const errors = useData<Errors>("/api/errors");
-  const analysis = useData<Analysis>("/api/analysis");
+  const [version, setVersion] = useState(0);
+  const summary = useData<Summary>("/api/summary", version);
+  const errors = useData<Errors>("/api/errors", version);
+  const analysis = useData<Analysis>("/api/analysis", version);
   const [chosen, setChosen] = useState<string | null>(null);
 
   const periods = summary.data?.periods ?? [];
   const first = periods.map((p) => p.first).sort()[0];
-  const last = periods.map((p) => p.last).sort().at(-1);
+  const last = summary.data?.forecast?.last ?? periods.map((p) => p.last).sort().at(-1);
   const date = chosen ?? last ?? null;
-  const day = useData<Day>(date ? `/api/day/${date}` : null);
+  const day = useData<Day>(date ? `/api/day/${date}` : null, version);
   const a = analysis.data;
   const newest = periods[0];
 
@@ -145,6 +200,13 @@ export function App() {
           <button onClick={() => setChosen(shift(date, 1))} disabled={date >= last} aria-label="Next day">›</button>
         </div>
         <p>{longDate(date)}</p>
+        <UpdateButton
+          updated={summary.data?.forecast?.updated}
+          onDone={() => {
+            setChosen(null); // Back to the newest day.
+            setVersion((v) => v + 1);
+          }}
+        />
       </header>
 
       {day.error ? (

@@ -1,4 +1,4 @@
-"""Serve the stored predictions, scores and analysis. Read only.
+"""Serve the stored predictions, scores and analysis, and start an update when asked.
 
     uvicorn api.main:app --port 8002
 """
@@ -12,11 +12,15 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api import refresh
+
 ROOT = Path(__file__).resolve().parent.parent
 ANALYSIS_DIR = ROOT / "pipeline" / "sql" / "analysis"
 WEB_DIR = ROOT / "web" / "dist"
 MODELS = ("linear", "random_forest", "xgboost")
 PARTS = ("test", "validation")
+# Days after the test year: forecasts only, never scored, so they have no actual demand here.
+FORECAST = "forecast"
 
 # Model columns grouped into words a reader understands.
 DRIVERS = {
@@ -48,10 +52,10 @@ def chosen(db: sqlite3.Connection) -> str:
     return name
 
 
-def parts(db: sqlite3.Connection) -> list[str]:
-    """The scored periods present in the database. Table names come only from PARTS."""
+def parts(db: sqlite3.Connection, among: tuple[str, ...] = PARTS) -> list[str]:
+    """The periods present in the database. Table names come only from the constants above."""
     names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    return [p for p in PARTS if f"prediction_{p}" in names]
+    return [p for p in among if f"prediction_{p}" in names]
 
 
 app = FastAPI(title="Delhi day-ahead demand forecast")
@@ -94,7 +98,12 @@ def summary() -> dict:
             periods.append(
                 {"part": part, "first": span[0], "last": span[1], "scores": rows(db, f"SELECT * FROM score_{part}")}
             )
-        return {"model": chosen(db), "periods": periods}
+        ahead = None
+        if parts(db, (FORECAST,)):
+            span = db.execute("SELECT MIN(day), MAX(day) FROM prediction_forecast").fetchone()
+            updated = db.execute("SELECT updated FROM forecast_run").fetchone()[0]
+            ahead = {"first": span[0], "last": span[1], "updated": updated} if span[0] else None
+        return {"model": chosen(db), "periods": periods, "forecast": ahead}
     finally:
         db.close()
 
@@ -103,15 +112,16 @@ def summary() -> dict:
 def one_day(day: date) -> dict:
     db = connect()
     try:
-        for part in parts(db):
+        for part in parts(db, (*PARTS, FORECAST)):
             scored = db.execute(f"SELECT COUNT(*) FROM prediction_{part} WHERE day = ?", (day.isoformat(),))
             count = scored.fetchone()[0]
             if not count:
                 continue
+            actual = "NULL" if part == FORECAST else "h.mw"
             # All 24 hours, so a gap shows as a gap. "predicted" is empty where an hour was not scored.
             hours = rows(
                 db,
-                f"SELECT h.ts, h.hour, h.mw AS actual, p.{chosen(db)} AS predicted, p.simple FROM hourly AS h"
+                f"SELECT h.ts, h.hour, {actual} AS actual, p.{chosen(db)} AS predicted, p.simple FROM hourly AS h"
                 f" LEFT JOIN prediction_{part} AS p ON p.ts = h.ts WHERE h.day = ? ORDER BY h.hour",
                 day.isoformat(),
             )
@@ -139,7 +149,9 @@ def one_day(day: date) -> dict:
             peak = max(hours, key=lambda h: h["predicted"])
             at_peak = next(e for e in explain if e["ts"] == peak["ts"])
             out["predicted_peak"] = {"hour": peak["hour"], "mw": peak["predicted"]}
-            out["actual_peak"] = max(({"hour": h["hour"], "mw": h["actual"]} for h in hours), key=lambda p: p["mw"])
+            if part != FORECAST:
+                top = max(hours, key=lambda h: h["actual"])
+                out["actual_peak"] = {"hour": top["hour"], "mw": top["actual"]}
             out["drivers"] = {
                 "hour": peak["hour"],
                 "base": at_peak["base"],
@@ -189,6 +201,21 @@ def analysis() -> dict:
         return {path.stem: rows(db, path.read_text(encoding="utf-8")) for path in sorted(ANALYSIS_DIR.glob("*.sql"))}
     finally:
         db.close()
+
+
+@app.get("/api/refresh")
+def refresh_status() -> dict:
+    return refresh.status()
+
+
+@app.post("/api/refresh", status_code=202)
+def refresh_start() -> dict:
+    """Fetch new data and forecast up to tomorrow. Runs in the background; poll GET for the outcome."""
+    if not refresh.start():
+        now = refresh.status()
+        detail = "An update is already running." if now["state"] == "running" else "Updated a moment ago."
+        raise HTTPException(429, detail, headers={"Retry-After": str(now["wait"] or 30)})
+    return refresh.status()
 
 
 # The built website, when there is one, so one command serves everything.

@@ -21,29 +21,31 @@ SQL_PATH = Path(__file__).resolve().parent / "sql" / "features.sql"
 FORECAST_FROM = "2024-01-21"
 
 
+def add_weather(db: sqlite3.Connection, series: str, hourly: dict) -> None:
+    """Insert or update one downloaded block. series: "actual" or "forecast"."""
+    suffix = "_previous_day2" if series == "forecast" else ""
+    temp, humidity = ("temp_forecast", "humidity_forecast") if series == "forecast" else ("temp", "humidity")
+    rows = zip(
+        (t.replace("T", " ") for t in hourly["time"]),
+        hourly["temperature_2m" + suffix],
+        hourly["relative_humidity_2m" + suffix],
+    )
+    db.executemany(
+        f"INSERT INTO weather (ts, {temp}, {humidity}) VALUES (?, ?, ?)"
+        f" ON CONFLICT (ts) DO UPDATE SET {temp} = excluded.{temp}, {humidity} = excluded.{humidity}",
+        rows,
+    )
+
+
 def load_weather(db: sqlite3.Connection, folder: Path = WEATHER_DIR) -> None:
     db.execute("DROP TABLE IF EXISTS weather")
     db.execute(
         "CREATE TABLE weather (ts TEXT PRIMARY KEY, temp REAL, humidity REAL,"
         " temp_forecast REAL, humidity_forecast REAL)"
     )
-    for series, columns, suffix in (
-        ("actual", ("temp", "humidity"), ""),
-        ("forecast", ("temp_forecast", "humidity_forecast"), "_previous_day2"),
-    ):
+    for series in ("actual", "forecast"):
         for path in sorted(folder.glob(f"{series}-*.json")):
-            hourly = json.loads(path.read_text())
-            rows = zip(
-                (t.replace("T", " ") for t in hourly["time"]),
-                hourly["temperature_2m" + suffix],
-                hourly["relative_humidity_2m" + suffix],
-            )
-            db.executemany(
-                f"INSERT INTO weather (ts, {columns[0]}, {columns[1]}) VALUES (?, ?, ?)"
-                f" ON CONFLICT (ts) DO UPDATE SET {columns[0]} = excluded.{columns[0]},"
-                f" {columns[1]} = excluded.{columns[1]}",
-                rows,
-            )
+            add_weather(db, series, json.loads(path.read_text()))
     db.execute(
         "UPDATE weather SET temp_forecast = NULL, humidity_forecast = NULL WHERE ts < ?", (FORECAST_FROM,)
     )
