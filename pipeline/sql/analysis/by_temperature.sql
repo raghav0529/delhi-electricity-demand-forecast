@@ -1,4 +1,4 @@
--- Demand against temperature, in 2 degree steps. Both cold and heat raise it.
+-- Demand against temperature, in 2 degree steps. It rises slowly to about 22 degrees, then steeply.
 SELECT
     CAST(w.temp / 2 AS INTEGER) * 2 AS temp_from,
     ROUND(AVG(d.mw)) AS mw,

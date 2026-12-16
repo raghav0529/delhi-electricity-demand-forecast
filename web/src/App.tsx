@@ -57,21 +57,31 @@ const longDate = (day: string) =>
     weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
   });
 
+const rounded = (value: number | null) => (value === null ? "missing" : Math.round(value));
+
 function DayView({ day }: { day: Day }) {
-  const miss = day.predicted_peak.mw - day.actual_peak.mw;
+  const { predicted_peak: predicted, actual_peak: actual, drivers } = day;
+  const miss = predicted && actual ? predicted.mw - actual.mw : 0;
   return (
     <>
       <section className="hero wide">
-        <p className="note">Forecast peak</p>
-        <p className="peak">
-          {Math.round(day.predicted_peak.mw).toLocaleString("en-US")}
-          <small>MW</small>
-        </p>
-        <p>at {clock(day.predicted_peak.hour)}</p>
+        {predicted && actual ? (
+          <>
+            <p className="note">Forecast peak</p>
+            <p className="peak">
+              {Math.round(predicted.mw).toLocaleString("en-US")}
+              <small>MW</small>
+            </p>
+            <p>at {clock(predicted.hour)}</p>
+            <p className="note">
+              Actual peak {mw(actual.mw)} at {clock(actual.hour)}, {mw(Math.abs(miss))} {miss < 0 ? "under" : "over"}
+            </p>
+          </>
+        ) : (
+          <p>Only {day.scored_hours} of 24 hours could be forecast and checked, so no peak is shown.</p>
+        )}
         <p className="note">
-          {day.complete
-            ? `Actual peak ${mw(day.actual_peak.mw)} at ${clock(day.actual_peak.hour)}, ${mw(Math.abs(miss))} ${miss < 0 ? "under" : "over"}`
-            : "Some hours are missing from the source for this date"}
+          {day.part === "validation" ? "Validation year, used to choose the model" : "Test year"}
           {day.holiday ? ` · ${day.holiday}` : ""}
         </p>
       </section>
@@ -101,9 +111,9 @@ function DayView({ day }: { day: Day }) {
               {day.hours.map((h) => (
                 <tr key={h.hour}>
                   <td>{clock(h.hour)}</td>
-                  <td>{Math.round(h.predicted)}</td>
-                  <td>{Math.round(h.actual)}</td>
-                  <td>{Math.round(h.simple)}</td>
+                  <td>{rounded(h.predicted)}</td>
+                  <td>{rounded(h.actual)}</td>
+                  <td>{rounded(h.simple)}</td>
                 </tr>
               ))}
             </tbody>
@@ -111,17 +121,19 @@ function DayView({ day }: { day: Day }) {
         </details>
       </section>
 
+      {drivers && (
       <section className="card wide">
-        <h2>What drove the {clock(day.drivers.hour)} forecast</h2>
+        <h2>What drove the {clock(drivers.hour)} forecast</h2>
         <p className="note">How far each group of inputs moved the model from its starting value.</p>
-        <div className="driver"><span>Starting value</span><span>{mw(day.drivers.base)}</span></div>
-        {day.drivers.parts.map((p) => (
+        <div className="driver"><span>Starting value</span><span>{mw(drivers.base)}</span></div>
+        {drivers.parts.map((p) => (
           <div className="driver" key={p.name}>
             <span>{p.name}</span>
             <span>{p.mw >= 0 ? "+" : "−"}{mw(Math.abs(p.mw))}</span>
           </div>
         ))}
       </section>
+      )}
     </>
   );
 }
@@ -174,7 +186,7 @@ export function App() {
                 {newest.scores.map((s) => (
                   <tr key={s.model + s.weather}>
                     <td>{NAMES[s.model]}</td>
-                    <td>{s.model === "simple" ? "—" : WEATHER[s.weather]}</td>
+                    <td>{s.model === "simple" ? "Not used" : WEATHER[s.weather]}</td>
                     <td>{Math.round(s.mae_mw)}</td>
                     <td>{s.mape_pct.toFixed(2)}%</td>
                     <td>{Math.round(s.peak_mae_mw)}</td>
@@ -190,10 +202,12 @@ export function App() {
         <>
           <section className="card">
             <h2>Miss by hour of day</h2>
+            <p className="note">{errors.data.part === "test" ? "Test year" : "Validation year"}</p>
             <Chart label="Average miss in MW by hour" data={errors.data.by_hour} x="hour" series={MODEL_AND_SIMPLE} format={(h) => clock(Number(h))} zero />
           </section>
           <section className="card">
             <h2>Miss by season</h2>
+            <p className="note">{errors.data.part === "test" ? "Test year" : "Validation year"}</p>
             <Chart label="Average miss in MW by season" data={errors.data.by_season} x="season" series={MODEL_AND_SIMPLE} bars />
           </section>
         </>
@@ -257,7 +271,7 @@ export function App() {
                       <td>{y.year}</td>
                       <td>{y.mean_mw.toLocaleString("en-US")}</td>
                       <td>{y.peak_mw.toLocaleString("en-US")}</td>
-                      <td>{y.growth_pct === null ? "—" : `${y.growth_pct}%`}</td>
+                      <td>{y.growth_pct === null ? "" : `${y.growth_pct}%`}</td>
                       <td>{y.coverage_pct}%</td>
                     </tr>
                   ))}

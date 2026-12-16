@@ -71,7 +71,7 @@ def inputs(rows: pd.DataFrame, weather: str) -> pd.DataFrame:
 
 
 def linear_model(columns):
-    """One-hot calendar, and squared temperature because both heat and cold raise demand."""
+    """One-hot calendar, and squared temperature because demand does not rise in a straight line."""
     categories = ["hour", "weekday", "month"]
     numbers = [c for c in columns if c not in categories]
     numeric = make_pipeline(SimpleImputer(), StandardScaler())
@@ -186,16 +186,24 @@ def forest_contributions(forest: RandomForestRegressor, x: pd.DataFrame) -> np.n
 
     Returns one column per input and a last one for the starting value; a row sums to the prediction.
     """
+    values = x.to_numpy(dtype=np.float32)
     total = np.zeros((len(x), x.shape[1] + 1))
     for estimator in forest.estimators_:
         tree = estimator.tree_
         value = tree.value[:, 0, 0]
-        change = np.zeros((tree.node_count, x.shape[1] + 1))
-        for children in (tree.children_left, tree.children_right):
-            parents = np.flatnonzero(children >= 0)
-            change[children[parents], tree.feature[parents]] = value[children[parents]] - value[parents]
-        change[0, -1] = value[0]
-        total += estimator.decision_path(x.to_numpy(dtype=np.float32)) @ change
+        total[:, -1] += value[0]
+        node = np.zeros(len(x), dtype=int)
+        moving = np.arange(len(x))
+        while moving.size:
+            parent = node[moving]
+            split = tree.children_left[parent] >= 0
+            moving, parent = moving[split], parent[split]
+            seen = values[moving, tree.feature[parent]]
+            # A missing input goes the way the tree learned in training, not by the threshold.
+            left = np.where(np.isnan(seen), tree.missing_go_to_left[parent], seen <= tree.threshold[parent])
+            child = np.where(left, tree.children_left[parent], tree.children_right[parent])
+            np.add.at(total, (moving, tree.feature[parent]), value[child] - value[parent])
+            node[moving] = child
     return total / len(forest.estimators_)
 
 
@@ -224,13 +232,34 @@ def contributions(model: Model, rows: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
+def explain_again(db: sqlite3.Connection, rows: pd.DataFrame, best: dict) -> None:
+    """Refit the chosen model and rewrite only the explanations. Scores and predictions stay as they are."""
+    winner = min(best, key=lambda name: best[name]["mae"])
+    for part, fit_part, score_part in (
+        ("validation", TRAIN, VALIDATION),
+        ("test", (TRAIN[0], VALIDATION[1]), TEST),
+    ):
+        model = Model(winner, best[winner]["settings"], best[winner]["target"]).fit(between(rows, fit_part))
+        scored = between(rows, score_part)
+        stored = pd.read_sql(f"SELECT {winner} AS p FROM prediction_{part} ORDER BY ts", db).p
+        if not np.allclose(model.predict(scored, "forecast"), stored, atol=0.01):
+            raise SystemExit(f"The refitted model does not match the stored {part} predictions.")
+        with db:
+            contributions(model, scored).to_sql(f"contribution_{part}", db, index=False, if_exists="replace")
+        print(f"rewrote contribution_{part}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="score the test year (do this once)")
+    parser.add_argument("--explain", action="store_true", help="rewrite the explanations only")
     args = parser.parse_args()
     db = sqlite3.connect(DB_PATH)
     rows = load_rows(db)
     chosen_path = DB_PATH.parent / "chosen.json"
+    if args.explain:
+        explain_again(db, rows, json.loads(chosen_path.read_text())["models"])
+        return
     if args.test:
         if not chosen_path.exists():
             raise SystemExit("Run without --test first to choose the settings.")

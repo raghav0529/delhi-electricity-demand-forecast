@@ -5,11 +5,11 @@ export type Score = {
 export type Period = { part: "test" | "validation"; first: string; last: string; scores: Score[] };
 export type Summary = { model: string; periods: Period[] };
 export type Day = {
-  day: string; part: string; complete: boolean; holiday: string | null;
-  hours: { hour: number; actual: number; predicted: number; simple: number }[];
-  predicted_peak: { hour: number; mw: number };
-  actual_peak: { hour: number; mw: number };
-  drivers: { hour: number; base: number; parts: { name: string; mw: number }[] };
+  day: string; part: string; scored_hours: number; complete: boolean; holiday: string | null;
+  hours: { hour: number; actual: number | null; predicted: number | null; simple: number | null }[];
+  predicted_peak: { hour: number; mw: number } | null;
+  actual_peak: { hour: number; mw: number } | null;
+  drivers: { hour: number; base: number; parts: { name: string; mw: number }[] } | null;
 };
 export type Errors = {
   part: string;

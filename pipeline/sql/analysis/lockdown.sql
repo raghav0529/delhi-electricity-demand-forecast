@@ -1,4 +1,4 @@
--- April to June of 2019, 2020 (national lockdown) and 2021, month by month.
+-- March to June of 2019, 2020 (national lockdown) and 2021, month by month.
 SELECT strftime('%Y', day) AS year, strftime('%m', day) AS month,
        ROUND(AVG(mw)) AS mw, COUNT(mw) AS hours
 FROM hourly

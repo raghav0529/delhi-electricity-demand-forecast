@@ -161,6 +161,7 @@ def test_model_inputs_hold_no_answer_and_take_the_asked_weather():
     assert "mw" not in FEATURES and BASELINE == "lag_week"
     assert list(inputs(rows, "forecast")[["temp", "humidity", "temp_max"]].iloc[0]) == [7.0, 8.0, 9.0]
     assert inputs(rows, "actual").temp.iloc[0] == 1.0
+    assert "mw" not in inputs(rows, "actual").columns and "mw" not in inputs(rows, "forecast").columns
     assert not {"temp", "humidity", "temp_max", "mw"} & set(inputs(rows, "none").columns)
 
 
@@ -190,6 +191,9 @@ def test_contributions_add_up_to_the_prediction(name):
     rows = pd.DataFrame({c: rng.uniform(1, 10, 300).round() for c in [*FEATURES, "mw"]})
     rows["temp_forecast"], rows["humidity_forecast"], rows["temp_max_forecast"] = rows.temp, 50.0, rows.temp_max
     rows["mw"] = 1000 + 10 * rows.lag_week + rows.hour
+    # Gaps, as in the real data: they must follow the same branches as in prediction.
+    rows.loc[::4, "lag_recent"] = np.nan
+    rows.loc[::7, ["temp", "temp_forecast"]] = np.nan
     rows["ts"] = [str(i) for i in range(len(rows))]
     settings = {} if name == "linear" else {"n_estimators": 5} if name == "xgboost" else {"min_samples_leaf": 5}
     model = Model(name, settings, "level").fit(rows)

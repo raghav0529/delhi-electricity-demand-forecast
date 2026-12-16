@@ -79,40 +79,51 @@ def one_day(day: date) -> dict:
     db = connect()
     try:
         for part in parts(db):
+            scored = db.execute(f"SELECT COUNT(*) FROM prediction_{part} WHERE day = ?", (day.isoformat(),))
+            count = scored.fetchone()[0]
+            if not count:
+                continue
+            # All 24 hours, so a gap shows as a gap. "predicted" is empty where an hour was not scored.
             hours = rows(
                 db,
-                f"SELECT ts, hour, actual, {chosen(db)} AS predicted, simple FROM prediction_{part}"
-                " WHERE day = ? ORDER BY hour",
+                f"SELECT h.ts, h.hour, h.mw AS actual, p.{chosen(db)} AS predicted, p.simple FROM hourly AS h"
+                f" LEFT JOIN prediction_{part} AS p ON p.ts = h.ts WHERE h.day = ? ORDER BY h.hour",
                 day.isoformat(),
             )
-            if not hours:
-                continue
             explain = rows(
                 db,
                 f"SELECT * FROM contribution_{part} WHERE ts BETWEEN ? AND ? ORDER BY ts",
                 f"{day} 00:00",
                 f"{day} 23:00",
             )
-            peak = max(hours, key=lambda h: h["predicted"])
-            at_peak = next(e for e in explain if e["ts"] == peak["ts"])
             holiday = db.execute("SELECT name FROM holiday WHERE day = ?", (day.isoformat(),)).fetchone()
-            return {
+            out = {
                 "day": day.isoformat(),
                 "part": part,
-                "complete": len(hours) == 24,
+                "scored_hours": count,
+                "complete": count == 24,
                 "holiday": holiday[0] if holiday else None,
                 "hours": hours,
-                "predicted_peak": {"hour": peak["hour"], "mw": peak["predicted"]},
-                "actual_peak": max(({"hour": h["hour"], "mw": h["actual"]} for h in hours), key=lambda p: p["mw"]),
-                "drivers": {
-                    "hour": peak["hour"],
-                    "base": at_peak["base"],
-                    "parts": [
-                        {"name": name, "mw": sum(at_peak.get(c, 0) or 0 for c in columns)}
-                        for name, columns in DRIVERS.items()
-                    ],
-                },
+                "predicted_peak": None,
+                "actual_peak": None,
+                "drivers": None,
             }
+            # A peak from part of a day would mislead, so it is only given for whole days.
+            if count < 24:
+                return out
+            peak = max(hours, key=lambda h: h["predicted"])
+            at_peak = next(e for e in explain if e["ts"] == peak["ts"])
+            out["predicted_peak"] = {"hour": peak["hour"], "mw": peak["predicted"]}
+            out["actual_peak"] = max(({"hour": h["hour"], "mw": h["actual"]} for h in hours), key=lambda p: p["mw"])
+            out["drivers"] = {
+                "hour": peak["hour"],
+                "base": at_peak["base"],
+                "parts": [
+                    {"name": name, "mw": sum(at_peak.get(c, 0) or 0 for c in columns)}
+                    for name, columns in DRIVERS.items()
+                ],
+            }
+            return out
         raise HTTPException(404, "No prediction for that date.")
     finally:
         db.close()
