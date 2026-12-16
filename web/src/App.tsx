@@ -57,8 +57,6 @@ const longDate = (day: string) =>
     weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
   });
 
-const rounded = (value: number | null) => (value === null ? "missing" : Math.round(value));
-
 function DayView({ day }: { day: Day }) {
   const { predicted_peak: predicted, actual_peak: actual, drivers } = day;
   const miss = predicted && actual ? predicted.mw - actual.mw : 0;
@@ -92,7 +90,7 @@ function DayView({ day }: { day: Day }) {
         <Chart
           label="Predicted and actual demand for each hour"
           data={day.hours}
-          x="hour"
+          x="hour" xName="Hour"
           format={(h) => clock(Number(h))}
           height={260}
           series={[
@@ -101,24 +99,6 @@ function DayView({ day }: { day: Day }) {
             { key: "simple", name: "Same hour last week", color: "var(--rule)", dashed: true },
           ]}
         />
-        <details>
-          <summary>Show as a table</summary>
-          <table>
-            <thead>
-              <tr><th>Hour</th><th>Predicted</th><th>Actual</th><th>Last week</th></tr>
-            </thead>
-            <tbody>
-              {day.hours.map((h) => (
-                <tr key={h.hour}>
-                  <td>{clock(h.hour)}</td>
-                  <td>{rounded(h.predicted)}</td>
-                  <td>{rounded(h.actual)}</td>
-                  <td>{rounded(h.simple)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
       </section>
 
       {drivers && (
@@ -167,7 +147,16 @@ export function App() {
         <p>{longDate(date)}</p>
       </header>
 
-      {day.error ? <p className="card wide">{day.error}</p> : day.data && <DayView day={day.data} />}
+      {day.error ? (
+        <p className="card wide">{day.error}</p>
+      ) : (
+        day.data && (
+          // Until the new date arrives, the old figures are faded so they are not read as its own.
+          <div className={day.data.day === date ? "day" : "day stale"} aria-busy={day.data.day !== date}>
+            <DayView day={day.data} />
+          </div>
+        )
+      )}
 
       {newest && (
         <section className="card wide">
@@ -203,14 +192,18 @@ export function App() {
           <section className="card">
             <h2>Miss by hour of day</h2>
             <p className="note">{errors.data.part === "test" ? "Test year" : "Validation year"}</p>
-            <Chart label="Average miss in MW by hour" data={errors.data.by_hour} x="hour" series={MODEL_AND_SIMPLE} format={(h) => clock(Number(h))} zero />
+            <Chart label="Average miss in MW by hour" data={errors.data.by_hour} x="hour" xName="Hour" series={MODEL_AND_SIMPLE} format={(h) => clock(Number(h))} zero />
           </section>
           <section className="card">
             <h2>Miss by season</h2>
             <p className="note">{errors.data.part === "test" ? "Test year" : "Validation year"}</p>
-            <Chart label="Average miss in MW by season" data={errors.data.by_season} x="season" series={MODEL_AND_SIMPLE} bars />
+            <Chart label="Average miss in MW by season" data={errors.data.by_season} x="season" xName="Season" series={MODEL_AND_SIMPLE} bars />
           </section>
         </>
+      )}
+
+      {(errors.error || analysis.error) && (
+        <p className="card wide">Some charts could not be loaded: {errors.error ?? analysis.error}</p>
       )}
 
       {a && (
@@ -220,7 +213,7 @@ export function App() {
             <Chart
               label="Average demand by hour and season"
               data={pivot(a.by_hour_and_season, "hour", "season", "mw")}
-              x="hour"
+              x="hour" xName="Hour"
               format={(h) => clock(Number(h))}
               series={series(["Summer", "Monsoon", "Autumn", "Winter"])}
             />
@@ -230,7 +223,7 @@ export function App() {
             <Chart
               label="Average demand by hour and type of day"
               data={pivot(a.by_day_type, "hour", "day_type", "mw")}
-              x="hour"
+              x="hour" xName="Hour"
               format={(h) => clock(Number(h))}
               series={series(["Weekday", "Saturday", "Sunday", "Holiday"])}
             />
@@ -241,7 +234,7 @@ export function App() {
             <Chart
               label="Average demand by temperature"
               data={a.by_temperature}
-              x="temp_from"
+              x="temp_from" xName="From"
               format={(t) => `${t} °C`}
               series={[{ key: "mw", name: "Demand", color: "var(--predicted)" }]}
             />
@@ -252,7 +245,7 @@ export function App() {
             <Chart
               label="Average demand March to June in 2019, 2020 and 2021"
               data={pivot(a.lockdown, "month", "year", "mw")}
-              x="month"
+              x="month" xName="Month"
               format={(m) => MONTHS[String(m)]}
               series={series(["2019", "2020", "2021"])}
               bars

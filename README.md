@@ -52,7 +52,7 @@ forecast or the simple rule needs. Peak errors use the 282 days with all 24 hour
 5. `api/` (FastAPI) serves predictions, scores and the SQL analysis in `pipeline/sql/analysis/`; `web/`
    (React) shows them, including how much each group of inputs moved the peak-hour forecast.
 
-The weather forecast used is the one that already existed two days ahead. It drifts warm or cool for weeks,
+The weather forecast used is the one made 48 hours before each hour (Open-Meteo `previous_day2`). It drifts warm or cool for weeks,
 so its own average miss over the 30 days ending on D-2 is subtracted first. This step was chosen on the
 validation year.
 
@@ -62,7 +62,8 @@ validation year.
 - Hourly values are averages computed here, not an official hourly series; a "peak" is the highest hourly average.
 - 3.1% of hours are missing and are not filled. SLDC has no page for 6 January 2024 and 7 May 2019.
 - Models train on "actual" weather from Open-Meteo's short-lead archive, which is model output, not station readings.
-- Archived forecasts before 21 January 2024 run several degrees hot and are not used.
+- Archived forecasts before 21 January 2024 run several degrees hot and are not used. Open-Meteo archived most
+  weather models only from January 2024; before that the temperature comes from GFS alone.
 - It scores past days. It does not run live.
 
 ## Data
@@ -73,7 +74,7 @@ validation year.
 
 ## Run
 
-Python 3.10 and Node. The demand download takes about two hours and resumes if stopped.
+Python 3.10 and Node 22.12 or newer. The demand download takes about two hours and resumes if stopped.
 
 ```
 python -m venv .venv
@@ -85,7 +86,11 @@ python -m venv .venv
 .venv\Scripts\python pipeline/train.py
 .venv\Scripts\python pipeline/train.py --test
 .venv\Scripts\python -m pytest
-cd web && npm ci && npm run build && cd ..
+.venv\Scripts\python -m ruff check .
+cd web
+npm ci
+npm run build
+cd ..
 .venv\Scripts\python -m uvicorn api.main:app --port 8002
 ```
 

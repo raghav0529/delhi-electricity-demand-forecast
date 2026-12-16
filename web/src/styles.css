@@ -22,13 +22,15 @@ main {
 }
 @media (min-width: 760px) {
   main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .wide { grid-column: 1 / -1; }
+  main > .wide { grid-column: 1 / -1; }
 }
 h1 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 0; }
 h2 { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; margin: 0 0 4px; }
 p { margin: 0; }
 .note { color: var(--muted); font-size: 14px; }
 .card { background: var(--card); border-radius: 18px; padding: 16px; min-width: 0; }
+.day { display: grid; gap: 14px; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); transition: opacity 150ms ease-out; }
+.day.stale { opacity: 0.35; }
 .hero { text-align: center; }
 .peak { font-size: clamp(56px, 16vw, 88px); font-weight: 200; letter-spacing: -0.04em; line-height: 1.05; }
 .peak small { font-size: 0.28em; font-weight: 400; letter-spacing: 0; margin-left: 6px; color: var(--muted); }
@@ -45,6 +47,7 @@ p { margin: 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 14px; color: var(--muted); margin: 6px 0; }
 .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 .readout { min-height: 44px; font-size: 14px; }
+.unit { color: var(--muted); font-size: 12px; margin-top: 6px; }
 .chart { touch-action: pan-y; }
 .tip { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 13px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }

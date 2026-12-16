@@ -2,6 +2,7 @@
 
     python pipeline/train.py          fit on the training years, choose on validation
     python pipeline/train.py --test   refit on train + validation, score the test year once
+    python pipeline/train.py --explain   rewrite the explanations, leaving scores as they are
 
 Writes the predictions and scores to the database, and prints the scores.
 """

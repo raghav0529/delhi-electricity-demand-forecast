@@ -12,6 +12,7 @@ const tick = { fill: "var(--muted)", fontSize: 12 };
 type Props = {
   data: object[];
   x: string;
+  xName: string;
   series: Series[];
   label: string;
   format?: (value: number | string) => string;
@@ -20,7 +21,7 @@ type Props = {
   zero?: boolean;
 };
 
-export function Chart({ data, x, series, label, format = String, height = 220, bars, zero }: Props) {
+export function Chart({ data, x, xName, series, label, format = String, height = 220, bars, zero }: Props) {
   const Frame = bars ? BarChart : LineChart;
   return (
     <figure style={{ margin: 0 }} aria-label={label}>
@@ -34,6 +35,7 @@ export function Chart({ data, x, series, label, format = String, height = 220, b
           ))}
         </div>
       )}
+      <div className="unit">MW</div>
       <div className="chart">
         <ResponsiveContainer width="100%" height={height}>
           <Frame data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barGap={2}>
@@ -54,7 +56,7 @@ export function Chart({ data, x, series, label, format = String, height = 220, b
                 active && payload?.length ? (
                   <div className="tip">
                     <strong>{format(at as number | string)}</strong>
-                    {payload.map((p) => (
+                    {payload.filter((p) => p.value != null).map((p) => (
                       <div key={String(p.dataKey)}>
                         {p.name}: {mw(Number(p.value))}
                       </div>
@@ -83,6 +85,31 @@ export function Chart({ data, x, series, label, format = String, height = 220, b
           </Frame>
         </ResponsiveContainer>
       </div>
+      <details>
+        <summary>Show as a table</summary>
+        <div className="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>{xName}</th>
+                {series.map((s) => <th key={s.key}>{s.name}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {(data as Record<string, number | string | null>[]).map((row) => (
+                <tr key={String(row[x])}>
+                  <td>{format(row[x] as number | string)}</td>
+                  {series.map((s) => (
+                    <td key={s.key}>
+                      {row[s.key] == null ? "missing" : Math.round(Number(row[s.key])).toLocaleString("en-US")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </figure>
   );
 }

@@ -1,0 +1,9 @@
+{
+  "name": "Delhi demand forecast",
+  "short_name": "Delhi demand",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#14161a",
+  "theme_color": "#14161a",
+  "icons": [{ "src": "/icon.png", "sizes": "180x180", "type": "image/png" }]
+}

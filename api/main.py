@@ -8,7 +8,8 @@ import sqlite3
 from datetime import date
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +55,30 @@ def parts(db: sqlite3.Connection) -> list[str]:
 
 
 app = FastAPI(title="Delhi day-ahead demand forecast")
+
+# The site loads nothing from other origins. Charts set inline styles, so those are allowed.
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;"
+    " object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        # The API's own /docs page loads its scripts from a CDN, so it keeps all but the content policy.
+        if name != "Content-Security-Policy" or not request.url.path.startswith("/docs"):
+            response.headers[name] = value
+    return response
+
+
+@app.exception_handler(sqlite3.OperationalError)
+def incomplete_database(request: Request, error: sqlite3.OperationalError) -> JSONResponse:
+    return JSONResponse({"detail": "The database is not complete. Run the pipeline first."}, status_code=503)
 
 
 @app.get("/api/summary")
@@ -147,7 +172,11 @@ def errors() -> dict:
         return {
             "part": available[0],
             "by_hour": rows(db, f"SELECT hour, {measure} FROM {table} GROUP BY hour ORDER BY hour"),
-            "by_season": rows(db, f"SELECT {season} AS season, {measure} FROM {table} GROUP BY season"),
+            "by_season": rows(
+                db,
+                f"SELECT {season} AS season, {measure} FROM {table} GROUP BY season"
+                " ORDER BY instr('Summer Monsoon Autumn Winter', season)",
+            ),
         }
     finally:
         db.close()

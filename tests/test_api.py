@@ -73,3 +73,15 @@ def test_an_unknown_model_name_is_refused(client, tmp_path):
     with sqlite3.connect(tmp_path / "demand.db") as db:
         db.execute("UPDATE chosen_model SET model = 'x; DROP TABLE holiday'")
     assert client.get("/api/day/2025-01-01").status_code == 500
+
+
+def test_a_half_built_database_gives_a_clear_message(client, tmp_path):
+    # This fixture has no weather table, which the analysis needs.
+    response = client.get("/api/analysis")
+    assert response.status_code == 503 and "pipeline" in response.json()["detail"]
+
+
+def test_pages_carry_security_headers(client):
+    headers = client.get("/api/errors").headers
+    assert headers["x-content-type-options"] == "nosniff"
+    assert "default-src 'self'" in headers["content-security-policy"]
